@@ -8,6 +8,10 @@
   that stopped after a Dynamax, the faster text speeds and the extra memory for bigger models. So is the fix for the battle
   crash. The mouse in the menus and Gym outfits are still Sword only.
 
+### Fixed
+- **Above 1080p, the glow around small bright lights was a grid of dots**: fireflies, sparks of attacks. It is smooth now, as
+  on the Switch. `blur_quality = 0` in `larecomp.ini` gives the old look back (that setting did nothing before).
+
 ### For testers and developers
 - Shield's main is Sword's with a few places moved, and its objects have the same layouts. The hooks stay written with
   Sword's addresses, and `swsh132_addr` (`runtime/hle/swsh60.c`) gives the running build's: the same up to `7000c940b0`,
@@ -15,6 +19,8 @@
 - Measured in Shield, 30 fps / 60 fps with only the community's patch / 60 fps now: the X menu cursor's pulse 667 / 333 /
   667 ms; a message typing 133 / 33 / 133 ms; a wild battle's first two messages 5.2 / 2.8 / 5.0 s.
 - Not tried in Shield: Dynamax, Gym battles, story scenes, Max Raid Battles, multiplayer.
+- The glow's blurs are found by their shape (`glsl_is_blur`, `runtime/nvn/maxwell/translate.c`), not by address, so this
+  isn't tied to a game or version. Changing `blur_quality` prepares the shaders again.
 
 ## 0.6.1 (2026-12-28)
 
