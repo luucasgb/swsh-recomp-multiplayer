@@ -2,7 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "SwSh Recomp Multiplayer",
-  "repo": "TranquilKraken/swsh-recomp-multiplayer",
+  "repo": "luucasgb/swsh-recomp-multiplayer",
   "start": {
     "program": [
       "SwShRecomp.exe"
