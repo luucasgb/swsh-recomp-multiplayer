@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2027-01-01)
 
 ### New
 - **60 fps for Pokémon Shield 1.3.2.** Menus, messages and wild battles were tried and run at the right speed. The other
