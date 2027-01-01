@@ -11,8 +11,22 @@
 ### Fixed
 - **Above 1080p, the glow around small bright lights was a grid of dots**: fireflies, sparks of attacks. It is smooth now, as
   on the Switch. `blur_quality = 0` in `larecomp.ini` gives the old look back (that setting did nothing before).
+- **AMD graphics: no more horizontal stripes on characters.** Clothes, helmets and hats were covered in them, and close
+  outlines were broken up. Seen and fixed on a Radeon RX 480 and on a Ryzen 7000's integrated graphics; other AMD cards
+  should be fixed too, but weren't tried. The first start after the update prepares the shaders again.
 
 ### For testers and developers
+- The stripes had three causes, all in how the game's shaders are translated (`runtime/nvn/maxwell/translate.c`), all about
+  the 2x2 pixel blocks a GPU works in. (1) A shader with branches was a `switch` in a loop, and the characters' ones start by
+  branching on the pixel's row: half of each block ran apart from the other half, which then read leftovers. Branches that
+  only go forward are now written without the loop (`flow_plan`): all 3805 fragment shaders with branches in the game.
+  (2) On the RX 480, a `discard` halfway left the block's other pixels with garbage: it now waits for the end where
+  something still reads them (`glsl_kills_late`). (3) There too, the game's own derivatives are now `dFdxFine` / `dFdyFine`.
+- Measured on the RX 480 at 1080p, same spot, two runs each: 69.3 -> 72.1 fps. AMD's driver compiles all of the game's
+  fragment shaders as before. Not tried: NVIDIA, Intel, the Steam Deck, other AMD cards.
+- `LARECOMP_FLOW_LOOP=1` and `LARECOMP_KILL_NOW=1` bring the first two back, to compare. Vertex shaders don't change.
+- Known, not new: on that integrated GPU, AMD's driver can crash while the shaders are prepared. The next start skips the
+  shader it stopped at.
 - Shield's main is Sword's with a few places moved, and its objects have the same layouts. The hooks stay written with
   Sword's addresses, and `swsh132_addr` (`runtime/hle/swsh60.c`) gives the running build's: the same up to `7000c940b0`,
   a table after it. An address that isn't in the table is logged and not hooked.

@@ -176,6 +176,8 @@ mediram estão em `reports/cycles/` e em [docs/engineering](engineering/README.m
 | `LARECOMP_SHADER_HOLD_MS=<ms>` (3000) | quanto um draw espera o seu shader / pipeline; `0`: o modo antigo, 20 ms por quadro (`LARECOMP_SHADER_WAIT_MS`) e depois pula o draw |
 | `LARECOMP_PREFETCH=0` | sem a pré-varredura (o primeiro draw que esperaria procura os programas e pipelines do resto do quadro e os manda compilar em paralelo) |
 | `LARECOMP_BRX_ALL=1` | o tradutor marca toda instrução como alvo de um BRX (o antigo: shaders de 0,3-1,3 s no driver) |
+| `LARECOMP_FLOW_LOOP=1` | os shaders de fragmento com desvios voltam a ser um `switch` dentro de um laço (o antigo: personagens listrados na AMD), para comparar |
+| `LARECOMP_KILL_NOW=1` | todo `KIL` volta a ser um `discard` na hora, mesmo onde os outros pixels do quad ainda são lidos depois (o antigo: ruído nos personagens numa RX 480), para comparar |
 | `LARECOMP_GPL=0` | sem os pipelines ligados a partir de partes (graphics pipeline library, ligada por padrão onde o driver liga rápido); sem eles também não há preparação |
 | `LARECOMP_SHADER_PREP=0` / `=<n>` | sem a preparação dos shaders (`runtime/nvn/vulkan/prep.c`: na primeira abertura, todo estágio dos arquivos do jogo vira uma parte de pipeline em segundo plano, ~5 min em 8 threads; `[prep]` no log) / com n threads. Os cenários (`tools/swsh/scenario.py`) a desligam, menos o `prep` |
 | `LARECOMP_SHADER_PREP_EXIT=1` | fecha o jogo quando a preparação termina (o cenário `prep`: primeira abertura de uma instalação nova; a rodada seguinte com a mesma `LARECOMP_CACHE_DIR` e o mesmo nonce joga) |

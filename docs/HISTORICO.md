@@ -277,6 +277,28 @@ Diagnóstico dos módulos e da cobertura: [DIAGNOSTICO-SWSH.md](DIAGNOSTICO-SWSH
   Ada). Conferido também na batalha do Eternatus a 2160p.
 - **Falta testar:** outras escalas (1440p, 4x) e o Sword.
 
+### Personagens listrados na AMD (01/01/2027)
+- **Sintoma.** Listras horizontais na roupa, no capacete e no chapéu dos personagens, só em placas AMD; o cenário sai certo. É o
+  que o item 68 tentou corrigir sem ter uma placa AMD.
+- **Diagnóstico.** Reproduzido numa RX 480 e na GPU integrada de um Ryzen 7000, com o mesmo save e a mesma entrada
+  (`LARECOMP_INPUT`, `LARECOMP_SHOT_AT`), mudando uma coisa por vez no tradutor.
+- **Causas.** Três, todas sobre o quad (o bloco de 2x2 pixels que a GPU processa junto):
+  1. Um shader com desvios era um `switch (pc)` dentro de um laço. Os dos personagens começam com uma tabela de dither escolhida
+     pela linha do pixel: umas linhas chegavam ao resto do shader numa volta e outras na seguinte, com metade do quad
+     desligada. O nível de detalhe das texturas e as derivadas liam o que tivesse sobrado nos registradores.
+  2. Na RX 480, um `discard` no meio do shader, mesmo que nenhum pixel o execute, deixa lixo nos pixels auxiliares do quad
+     dali em diante. `demote`, feito para isso, teve o mesmo efeito.
+  3. Também na RX 480, `subgroupQuadSwap*` lê lixo dos pixels do quad fora do triângulo: contornos quebrados.
+- **Correção.** `runtime/nvn/maxwell/translate.c`: (1) `flow_plan` segue a pilha de SSY / PBK e, se todo desvio vai para a frente,
+  escreve cada bloco uma vez, sem laço; (2) `glsl_kills_late` adia o `discard` para o fim onde algo ainda lê o quad depois
+  dele; (3) `SHFL` + `FSWZADD` viram `dFdxFine` / `dFdyFine` (são os únicos usos de `SHFL` nos shaders de fragmento do jogo).
+- **Conferido.** Nos 6695 shaders de fragmento do jogo: nenhum dos 3805 com desvios ficou no laço; 72984 caminhos simulados no
+  texto antigo e no novo passam pelas mesmas instruções. Os 11317 shaders de vértice com desvios saem idênticos.
+  `tests/runtime/flow_test.c`. O driver da AMD compila as 13388 partes de fragmento da preparação (uma falha, a mesma de antes).
+- **Medido** (RX 480, 1080p, parado no mesmo lugar, duas rodadas de cada, alternadas): 69,3 -> 72,1 fps.
+- **Falta testar:** outras placas AMD, Steam Deck, Intel e NVIDIA. À parte, e já antes disto: o driver da AMD dessa GPU integrada
+  pode fechar o jogo (`amdvlk64.dll`) num shader de vértice durante a preparação; a abertura seguinte o pula.
+
 ## Lições aprendidas
 - **Medir antes de chutar.** Os maiores avanços vieram de instrumentação: dump de threads, motivo dos draws
   pulados, gravação do áudio, log de quem chama cada função.
