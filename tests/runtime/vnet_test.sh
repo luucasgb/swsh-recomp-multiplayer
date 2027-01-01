@@ -4,7 +4,8 @@
 # players), player_test.c (the player's id and name) stringpool_test.c (the fix for the game's shared texts)
 # gameheap_test.c (more room for models, noticing a game heap that runs out)
 # texture_end_test.c (destroying textures, programs and memory pools without waiting for the render thread)
-# and cancel_wait_test.c (which kernel waits a cancel ends).
+# cancel_wait_test.c (which kernel waits a cancel ends)
+# and flow_test.c (the shader translator's control flow and KILs).
 # Usage: tests/runtime/vnet_test.sh   (from the repository, with MSYS2 on PATH: docs/COMPILAR-WINDOWS.md)
 cd "$(dirname "$0")/../.." || exit 1
 mkdir -p build
@@ -30,6 +31,8 @@ Linux) KERNEL_PLATFORM="runtime/platform/linux.c" KERNEL_LIBS= ;;
 *) KERNEL_PLATFORM="runtime/platform/windows.c" KERNEL_LIBS="-lwinmm -ldbghelp" ;;
 esac
 clang $FLAGS $SANITIZE tests/runtime/cancel_wait_test.c $KERNEL_PLATFORM -o $K $KERNEL_LIBS $LIBS || exit 1
+L=build/flow_test.exe
+clang $FLAGS -Iruntime/nvn $SANITIZE tests/runtime/flow_test.c -o $L -lm || exit 1
 OUT=build/vnet_test_out
 rm -rf $OUT && mkdir -p $OUT || exit 1
 # scenario <name> <client command...> [-- <echo arguments> ...]: every scenario has ports of its own, so all run at once
@@ -63,9 +66,10 @@ scenario "15 game heaps, more room for models" $H &
 scenario "16 game heaps, the fix off" $H nofix &
 scenario "17 textures, programs and pools destroyed without waiting" $E &
 scenario "18 kernel waits with a cancel pending" $K &
+scenario "19 shader control flow and KILs" $L &
 wait
 cat "$OUT"/*.txt
 # Counted, so that a scenario that never ran is a failure too
 passed=$(ls "$OUT" | grep -c "\.passed$")
-echo "$passed of 18 scenarios passed"
-[ "$passed" = 18 ]
+echo "$passed of 19 scenarios passed"
+[ "$passed" = 19 ]

@@ -257,8 +257,8 @@ An update of this port may recompile the game again, from the files it kept.
   30 fps there)
 - The Expansion Pass has to be put in place by hand: see [Expansion Pass](#expansion-pass-optional)
 - Memory use grows slowly over long sessions (being investigated)
-- Only tested on an NVIDIA GPU (RTX 3080): AMD (the Steam Deck's too), Intel and integrated GPUs are not tested yet; reports
-  are welcome
+- Mostly tested on an NVIDIA GPU (RTX 3080), and a little on AMD (RX 480, Ryzen 7000 integrated graphics): the Steam Deck
+  and Intel GPUs are not tested yet; reports are welcome
 - Nintendo's online services are not supported; for playing with friends, see [Multiplayer](#multiplayer-test-version)
 
 Crashes: please open an issue with `lasrecomp.log` ([CONTRIBUTING.md](CONTRIBUTING.md)). What changed in each

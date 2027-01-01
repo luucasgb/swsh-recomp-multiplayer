@@ -66,6 +66,11 @@ typedef struct {
     uint32_t wcnt[256];
     int16_t fma_c[256];  // -1: the last write was not such an FFMA
     uint32_t fma_c_cnt[256];
+    // the game's own derivatives (SHFL, then FSWZADD): for a register a quad swap wrote last, the register swapped, its
+    // write count at the time and the swap (1 across, 2 down); -1: it holds something else
+    int16_t swap_of[256];
+    uint32_t swap_cnt[256];
+    uint8_t swap_lane[256];
     uint8_t pred_used[8];
     uint32_t in_attr_mask, out_attr_mask;
     uint32_t vs_in_comp[32];
@@ -78,6 +83,7 @@ typedef struct {
     bool tex_weak[64];            // slot type only guessed (from a size query): the next sample decides
     bool fail;
     bool branchy;  // program uses the pc state machine
+    const uint32_t *flow_to;  // ... without its loop (flow_plan): where each jump goes, by instruction; NULL: with it
     int ipa_mode;  // interpolation mode of the IPA being translated (-1 for plain loads)
     int ipa_mul;   // its multiplier register (mode 1: the result is the "pass" value attr/w times this register)
     // GLSL (fields kept last: the MSL path's layout, including its out-of-range reg_used writes, is unchanged)
@@ -117,7 +123,7 @@ static const char *reg(Ctx *c, int r, char *buf) {
 
 static void mark_w(Ctx *c, int r) {  // (a register written: declared, its write count, no longer a shadow tap's FFMA)
     c->reg_used[r] = 1;
-    if (r >= 0 && r < 256) c->wcnt[r]++, c->fma_c[r] = -1;
+    if (r >= 0 && r < 256) c->wcnt[r]++, c->fma_c[r] = c->swap_of[r] = -1;
 }
 
 #define R(r) reg(c, (r), alloca(16))
@@ -874,17 +880,22 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
 
 #define OPM(val, mask) ((w & (uint64_t)(mask)) == (uint64_t)(val))
     if (OPM(0xe300000000000000ull, 0xfff0000000000000ull)) {  // EXIT
-        sp(&c->body, c->branchy ? "    exit_now = true; break;\n" : "    break;\n");
+        sp(&c->body, c->flow_to ? "    pc = 0xFFFFFFFFu; break;\n" : c->branchy ? "    exit_now = true; break;\n" : "    break;\n");
     } else if (OPM(0xe330000000000000ull, 0xfff0000000000000ull)) {  // KIL
         c->info->uses_discard = true;
         if (getenv("LARECOMP_NO_DISCARD")) {
         } else if (!c->glsl) sp(&c->body, "    discard_fragment();\n");
-        else if (c->stage == STAGE_FRAGMENT) sp(&c->body, "    discard;\n");
+        else if (c->stage == STAGE_FRAGMENT) sp(&c->body, "    KIL;\n");  // (glsl_finish says what it is)
         else sp(&c->body, "    /* kil */\n");  // GLSL has discard in fragment shaders only
     } else if (OPM(0xe240000000000000ull, 0xfff0000000000020ull)) {  // BRA
         uint32_t target = norm_target((int64_t)pc + 8 + sbits(w, 20, 24));
         c->uses_branches = true;
-        sp(&c->body, "    pc = %uu; continue;\n", target);
+        if (c->flow_to) sp(&c->body, "    pc = %uu; break;\n", c->flow_to[pc / 8]);
+        else sp(&c->body, "    pc = %uu; continue;\n", target);
+    } else if (c->flow_to && (top12 == 0xe290000000000000ull || top12 == 0xe2a0000000000000ull)) {
+        // SSY / PBK: flow_plan followed them, their SYNC / BRK name the target
+    } else if (c->flow_to && (OPM(0xf0f8000000000000ull, 0xfff8000000000000ull) || top12 == 0xe340000000000000ull)) {  // SYNC / BRK
+        sp(&c->body, "    pc = %uu; break;\n", c->flow_to[pc / 8]);
     } else if (OPM(0xe290000000000000ull, 0xfff0000000000020ull)) {  // SSY
         c->uses_branches = true;
         sp(&c->body, "    ssy[ssy_n++] = %uu;\n", norm_target((int64_t)pc + 8 + sbits(w, 20, 24)));
@@ -1569,8 +1580,14 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x50f8000000000000ull, 0xfff8000000000000ull)) {  // FSWZADD
         // per quad lane (laneid & 3), 2 bits of the swizzle pick: a+b, b-a, a-b, b
         uint32_t swz = (uint32_t)bits(w, 28, 8);
+        int b = (int)bits(w, 20, 8), lane = a != RZ && b != RZ && c->swap_of[a] == b && c->swap_cnt[a] == c->wcnt[b] ? c->swap_lane[a] : 0;
         if (c->stage != STAGE_FRAGMENT) {
             sprintf(t, "as_type<uint>(%s + %s)", F(R(a)), F(R((int)bits(w, 20, 8))));
+        } else if (c->glsl && ((lane == 1 && swz == 0x99) || (lane == 2 && swz == 0xA5))) {
+            // The neighbour across / down and the register itself, left - right / top - bottom: -dFdx / -dFdy, what the
+            // game's compiler made it from (all its SHFLs are these two). Not as the quad swap it is: on an RX 480 that
+            // reads garbage from the pixels of a quad off the triangle, and broke the characters' outlines up.
+            sprintf(t, "as_type<uint>(-%s(%s))", lane == 1 ? "dFdxFine" : "dFdyFine", F(R(b)));
         } else {
             c->uses_lane = true;
             sprintf(t, "as_type<uint>(fswzadd(%s, %s, 0x%02xu, lane))", F(R(a)), F(R((int)bits(w, 20, 8))), swz);
@@ -1629,14 +1646,17 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         if (c->stage == STAGE_VERTEX) {
             set_reg(c, d, R(a));  // no SIMD-group functions in vertex functions: lane-local value
         } else if (c->glsl && c->stage == STAGE_FRAGMENT && mode == 3 && bits(w, 28, 1) && bits(w, 20, 5) >= 1 && bits(w, 20, 5) <= 3) {
-            // A butterfly with lane mask 1 / 2 / 3 in a fragment shader is the game's own derivative (with FSWZADD: fwidth,
-            // dFdx / dFdy): the neighbour in the 2x2 quad. As a quad swap, not a generic subgroup xor: the driver must then
-            // run the quad's helper invocations (the pixels of a quad off the triangle). AMD's compiler leaves them off
-            // for a generic shuffle, which then reads garbage on every quad a triangle's edge cuts - the characters'
-            // striped look and white eyes on Radeon GPUs (issues #4, #20, #22: small triangles are mostly edges).
+            // A butterfly with lane mask 1 / 2 / 3 in a fragment shader: the neighbour in the 2x2 quad. As a quad swap, not
+            // a generic subgroup xor: the driver should then run the quad's helper invocations (the pixels of a quad off
+            // the triangle). Before an FSWZADD it is half of the game's own derivative, which is written as one there.
             static const char *const qs[] = {"", "subgroupQuadSwapHorizontal", "subgroupQuadSwapVertical", "subgroupQuadSwapDiagonal"};
             sprintf(t, "%s(%s)", qs[bits(w, 20, 5)], R(a));
             set_reg(c, d, t);
+            if (!guarded && d != RZ && a != RZ && d != a) {
+                c->swap_of[d] = (int16_t)a;
+                c->swap_cnt[d] = c->wcnt[a];
+                c->swap_lane[d] = (uint8_t)bits(w, 20, 5);
+            }
         } else if (c->glsl) {  // a quad xor (lane mask < 4) is the subgroup xor within the quad
             static const char *const fn[] = {"subgroupShuffle", "subgroupShuffleUp", "subgroupShuffleDown", "subgroupShuffleXor"};
             sprintf(t, "%s(%s, uint(%s))", fn[mode], R(a), bv);
@@ -1681,8 +1701,8 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     p2r_done:;
     } else if (OPM(0xe250000000000000ull, 0xfff0000000000020ull)) {  // BRX reg + imm (relative)
         // computed targets can name a scheduling word; execution continues at the next slot (as for BRA)
-        sp(&c->body, "    { uint t = %uu + %s + 0x%08xu; if (((t >> 3) & 3u) == 0u) t += 8u; pc = t; continue; }\n", pc + 8, R(a),
-           (uint32_t)sbits(w, 20, 24));
+        sp(&c->body, "    { uint t = %uu + %s + 0x%08xu; if (((t >> 3) & 3u) == 0u) t += 8u; pc = t; %s; }\n", pc + 8, R(a),
+           (uint32_t)sbits(w, 20, 24), c->flow_to ? "break" : "continue");
     } else if (OPM(0x50a0000000000000ull, 0xfff8000000000000ull)) {  // CSETP (zero/sign flags only)
         int test = (int)bits(w, 8, 5);
         const char *cond;
@@ -1902,7 +1922,7 @@ static bool glsl_is_blur(const Ctx *c, const char *body) {
     if (c->stage != STAGE_FRAGMENT || c->info->ntex != 1 || c->info->tex[0].type != TEXTYPE_2D || c->info->tex[0].shadow ||
         c->omap_target != 0xF || c->omap_depth || !blur_quality_on())
         return false;
-    static const char *const other[] = {"fmin(", "fmax(", "bool cmp", "sqrt(", "discard", "texelFetch(", "tsize0("};
+    static const char *const other[] = {"fmin(", "fmax(", "bool cmp", "sqrt(", "KIL", "texelFetch(", "tsize0("};
     for (size_t i = 0; i < sizeof other / sizeof *other; i++)
         if (strstr(body, other[i])) return false;
     int reads = 0, all = 0;
@@ -1944,6 +1964,24 @@ static const char glsl_blur_read[] =
     "  }\n"
     "  return sum / total;\n"
     "}\n";
+
+// A killed pixel isn't written, but on Maxwell it runs on for the others of its 2x2 quad, which read it for a texture's
+// level of detail and the game's own derivatives. A discard ends it, and what they read is then undefined: on an RX 480 a
+// discard no pixel even takes left garbage in every quad a triangle's edge cuts, as noise over the characters' clothes
+// (demote, meant for this, did the same there). So where such a read comes after a KIL, the pixel is only marked, and
+// discarded at the end. The others (leaves, grass) keep the discard, which can end a pixel early.
+// LARECOMP_KILL_NOW=1: a discard everywhere (to compare).
+static bool glsl_kills_late(const Ctx *c, const char *body) {
+    static int now = -1;
+    if (now < 0) now = getenv("LARECOMP_KILL_NOW") && atoi(getenv("LARECOMP_KILL_NOW")) != 0;
+    const char *kil = c->stage == STAGE_FRAGMENT && !now && body ? strstr(body, "    KIL;\n") : NULL;
+    if (!kil) return false;
+    if (c->branchy && !c->flow_to) kil = body;  // (in a loop, what is before it can come after it)
+    static const char *const reads[] = {" texture(", "(texture(", "shpcf_c(", "shpcfa_c(", "textureQueryLod(", "subgroup", "dFdxFine(", "dFdyFine("};
+    for (size_t i = 0; i < sizeof reads / sizeof *reads; i++)
+        if (strstr(kil, reads[i])) return true;
+    return false;
+}
 
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
 static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
@@ -2080,6 +2118,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                    "}\n", dbgw ? "  return pc_w;\n" : "");
     }
     if (blur) sp(&s, "%s", glsl_blur_read);
+    bool late = glsl_kills_late(c, body.buf);
+    if (stage == STAGE_FRAGMENT && info->uses_discard) sp(&s, late ? "bool killed = false;\n#define KIL killed = true\n" : "#define KIL discard\n");
     sp(&s, "void main() {\n");
     if (stage == STAGE_VERTEX) {
         sp(&s, "  gl_Position = vec4(0, 0, 0, 1);\n");
@@ -2094,7 +2134,9 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (c->uses_cc) sp(&s, "  uint cc = 0u; bool ccz = false, ccs = false;\n");
     if (c->uses_local) sp(&s, "  uint lmem[%d]; for (int li_ = 0; li_ < %d; li_++) lmem[li_] = 0u;\n", LMEM_WORDS, LMEM_WORDS);
     if (dbg) sp(&s, maxwell_dbg_pc == 0xffffffffu ? "  float dbgv = 1.0f;\n" : "  float dbgv = -1.0f;\n");
-    if (any_branch) {
+    if (any_branch && c->flow_to) {
+        sp(&s, "  uint pc = 8u;\n%s", body.buf ? body.buf : "");
+    } else if (any_branch) {
         sp(&s, "  uint pc = 8u; uint ssy[16]; uint ssy_n = 0u; uint pbk[16]; uint pbk_n = 0u; uint pcnt[16]; uint pcnt_n = 0u;\n");
         sp(&s, "  bool exit_now = false;\n");
         sp(&s, "  for (uint guard = 0u; guard < 100000u; guard++) {\n  switch (pc) {\n");
@@ -2135,6 +2177,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
             if (c->reg_used[r + 1]) sp(&s, "  gl_FragDepth = as_f(r%d);\n", r + 1);
             else sp(&s, "  gl_FragDepth = gl_FragCoord.z;\n");
         }
+        if (late) sp(&s, "  if (killed) discard;\n");
     }
     sp(&s, "}\n");
     info->msl = s.buf;
@@ -2143,6 +2186,101 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     free(c->body.buf);
     free(c);
     return info;
+}
+
+// ------------------------------------------------------------------ control flow without the loop (GLSL, fragment shaders)
+// A program with branches is a `switch (pc)` in a loop: every jump is one more turn. Pixels that reach the same place
+// by paths of different lengths then get there on different turns, apart. Maxwell joins them again (SSY / SYNC), and
+// what reads the neighbours in the 2x2 quad needs it: a texture's level of detail, the game's own derivatives (SHFL).
+// The characters' shaders start with a dither table picked by the pixel's row (they fade near the camera), two turns
+// for some rows and three for others, so the rest of the shader ran with half of each quad missing and read what the
+// other half had left in its registers: striped characters and white eyes on AMD (issues #4, #20, #22). Vulkan leaves
+// it undefined; NVIDIA's compiler takes the loop apart and hides it.
+// When every jump goes forward (all of the game's fragment shaders), the blocks are written once in the order of their
+// addresses, each a `switch (pc)` of its own: a pixel passes over the blocks up to the one it jumped to, and all that
+// go to a block run it together. flow_plan checks that, following the SSY / PBK stack through the program, which also
+// gives each SYNC and BRK its target. False (a loop, or anything it can't follow): the switch in a loop stays. So it does
+// in the other stages, which have no quads.
+#define FLOW_DEPTH 16
+#define FLOW_EXIT 0xFFFFFFFFu  // (a pc no block has)
+#define FLOW_SSY (1u << 30)    // the kind of a stack entry, over the instruction it names
+#define FLOW_PBK (2u << 30)
+#define FLOW_KIND (3u << 30)
+enum { ARRIVE_JUMP, ARRIVE_IF, ARRIVE_BRX };  // BRX: a possible target only (every instruction of its cases is one)
+enum { BLOCK_HEAD = 1, BLOCK_CASE = 2, BLOCK_ENTERED = 4 };  // per instruction: starts a block / a case inside one (BRX) /
+                                                             // the block before runs on into it
+typedef struct { uint8_t known, weak, n; uint32_t e[FLOW_DEPTH]; } FlowStack;
+
+static bool flow_arrive(FlowStack *at, uint8_t *block, size_t end, size_t t, const FlowStack *st, int how) {
+    if (t >= end) return true;  // (past the end: no block has it, the program ends there)
+    FlowStack *a = &at[t];
+    if (how == ARRIVE_JUMP) block[t] |= BLOCK_HEAD;
+    if (how == ARRIVE_BRX) block[t] |= BLOCK_CASE;
+    if (how == ARRIVE_IF) block[t] |= BLOCK_ENTERED;
+    if (a->known && !a->weak) return how == ARRIVE_BRX || (a->n == st->n && !memcmp(a->e, st->e, st->n * sizeof st->e[0]));
+    if (a->known && how == ARRIVE_BRX) return true;
+    *a = *st;
+    a->known = 1;
+    a->weak = how == ARRIVE_BRX;
+    return true;
+}
+
+// if_to: the guarded BRAs written as an `if` (their target); brx_end: for a BRX, the last instruction it may go to.
+static bool flow_plan(const uint64_t *ins, size_t end, const uint32_t *if_to, const uint32_t *brx_end, uint32_t *to, uint8_t *block) {
+    FlowStack *at = calloc(end + 1, sizeof *at), st = {0};
+    bool live = false, ok = flow_arrive(at, block, end, 1, &st, ARRIVE_JUMP);
+    for (size_t i = 1; i < end && ok; i++) {
+        if (i % 4 == 0) continue;
+        to[i] = FLOW_EXIT;
+        if (at[i].known) {
+            if (live && !at[i].weak) ok = at[i].n == st.n && !memcmp(at[i].e, st.e, st.n * sizeof st.e[0]);
+            if (live) block[i] |= BLOCK_ENTERED;
+            else st = at[i];
+            live = true;
+        }
+        if (!live) continue;  // (never reached: the padding after the end)
+        uint64_t w = ins[i], top12 = w & 0xfff0000000000000ull;
+        size_t t = norm_target((int64_t)i * 8 + 8 + sbits(w, 20, 24)) / 8;
+        bool never = bits(w, 16, 4) == 0xF, always = bits(w, 16, 4) == PT;  // (the predicate: @!pt, @pt)
+        bool ssy = top12 == 0xe290000000000000ull, pbk = top12 == 0xe2a0000000000000ull;
+        bool sync = (w & 0xfff8000000000000ull) == 0xf0f8000000000000ull, brk = top12 == 0xe340000000000000ull;
+        if (ssy || pbk) {
+            ok = !(w & 0x20) && st.n < FLOW_DEPTH && t > i;
+            if (ok) st.e[st.n++] = (uint32_t)t | (ssy ? FLOW_SSY : FLOW_PBK);
+        } else if (top12 == 0xe260000000000000ull || top12 == 0xe270000000000000ull || top12 == 0xe2b0000000000000ull ||
+                   top12 == 0xe320000000000000ull || top12 == 0xe350000000000000ull) {  // CAL, PRET, PCNT, RET, CONT
+            ok = false;
+        } else if (never) {
+        } else if (top12 == 0xe300000000000000ull) {  // EXIT
+            live = !always;
+        } else if (top12 == 0xe240000000000000ull) {  // BRA
+            if (w & 0x20) ok = false;
+            else if (if_to[i]) ok = flow_arrive(at, block, end, if_to[i], &st, ARRIVE_IF);
+            else if (t == i) live = !always;  // (to itself: the end of the program)
+            else {
+                ok = t > i && flow_arrive(at, block, end, t, &st, ARRIVE_JUMP);
+                to[i] = (uint32_t)t * 8;
+                live = !always;
+            }
+        } else if (sync || brk) {  // to the nearest entry of its kind, which goes with what was pushed after it
+            FlowStack left = st;
+            uint32_t kind = sync ? FLOW_SSY : FLOW_PBK;
+            while (left.n && (left.e[left.n - 1] & FLOW_KIND) != kind) left.n--;
+            if (!left.n) { ok = false; break; }
+            t = left.e[--left.n] & ~FLOW_KIND;
+            ok = t > i && flow_arrive(at, block, end, t, &left, ARRIVE_JUMP);
+            to[i] = (uint32_t)t * 8;
+            live = !always;
+        } else if (top12 == 0xe250000000000000ull) {  // BRX
+            ok = brx_end[i] != 0;
+            for (size_t k = i + 1; k <= brx_end[i] && ok; k++)
+                if (k % 4) ok = flow_arrive(at, block, end, k, &st, ARRIVE_BRX);
+            block[i + 1 + ((i + 1) % 4 == 0)] |= BLOCK_HEAD;  // (its cases are right after it: in a switch it is not in)
+            live = !always;
+        }
+    }
+    free(at);
+    return ok;
 }
 
 ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, const ShaderKey *key) {
@@ -2155,6 +2293,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     c->ipa_mode = -1;
     c->glsl = key && key->glsl;
     memset(c->fma_c, 0xff, sizeof c->fma_c);  // (-1: no register is a tap's centre yet)
+    memset(c->swap_of, 0xff, sizeof c->swap_of);
     const uint8_t *sph = blob + 0x30;
     const uint8_t *code = blob + 0x80;
     // compute programs have neither the 0x30-byte NVN header nor an SPH: code starts at the blob
@@ -2177,6 +2316,9 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     // collect branch targets (labels)
     uint8_t *label = calloc(end + 4, 1);
     label[1] = 1;
+    uint32_t *brx_end = calloc(end + 4, sizeof *brx_end), *if_to = calloc(end + 4, sizeof *if_to);
+    uint32_t *flow_to = calloc(end + 4, sizeof *flow_to);
+    uint8_t *block = calloc(end + 4, 1);
     bool any_branch = false;
     for (size_t i = 0; i < end; i++) {
         if (i % 4 == 0) continue;
@@ -2213,6 +2355,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
                     break;
                 }
             }
+            brx_end[i] = (uint32_t)region_end;
             if (region_end) for (size_t k = i + 1; k <= region_end; k++) label[k] = 1;
             else memset(label, 1, end);
         }
@@ -2233,6 +2376,36 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     if (bra_if < 0) bra_if = getenv("LARECOMP_NO_BRA_IF") == NULL;
     int open_ifs = 0;  // (the regions open now all end at the same label)
     size_t close_at = 0;
+    for (size_t i = 0; i < end && bra_if && c->glsl && any_branch; i++) {
+        if (i % 4 == 0) continue;
+        uint32_t pc = (uint32_t)(i * 8);
+        if (open_ifs && i == close_at) open_ifs = 0;
+        uint64_t bw = ((const uint64_t *)code)[i];
+        if ((bw & 0xfff0000000000020ull) != 0xe240000000000000ull) continue;
+        int bpr = (int)bits(bw, 16, 3);
+        bool bprn = bits(bw, 19, 1);
+        int64_t bt = norm_target((int64_t)pc + 8 + sbits(bw, 20, 24));
+        bool guarded = !(bpr == PT && !bprn), never = bpr == PT && bprn;  // (@pt: unconditional; @!pt: never taken)
+        size_t tgt = bt > 0 ? (size_t)(bt / 8) : 0;
+        if (guarded && !never && bt > (int64_t)pc + 8 && tgt < end && tgt % 4 != 0 && label[tgt] && (!open_ifs || tgt == close_at)) {
+            bool clear = true;  // (scheduling words every fourth slot are not instructions)
+            for (size_t j = i + 1; j < tgt && clear; j++)
+                if (j % 4 != 0 && label[j]) clear = false;
+            if (clear) {
+                if_to[i] = (uint32_t)tgt;
+                open_ifs++;
+                close_at = tgt;
+            }
+        }
+    }
+    // LARECOMP_FLOW_LOOP=1: fragment shaders too as the switch in a loop (to compare).
+    static int flow_loop = -1;
+    if (flow_loop < 0) flow_loop = getenv("LARECOMP_FLOW_LOOP") && atoi(getenv("LARECOMP_FLOW_LOOP")) != 0;
+    if (c->glsl && stage == STAGE_FRAGMENT && any_branch && !flow_loop &&
+        flow_plan((const uint64_t *)code, end, if_to, brx_end, flow_to, block))
+        c->flow_to = flow_to;
+    open_ifs = 0;
+    close_at = 0;
     for (size_t i = 0; i < end && !c->fail; i++) {
         if (i % 4 == 0) continue;
         uint32_t pc = (uint32_t)(i * 8);
@@ -2240,28 +2413,22 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
             while (open_ifs-- > 0) sp(&c->body, "  }\n");
             open_ifs = 0;
         }
-        if (any_branch && label[i]) sp(&c->body, "  case %uu:\n", pc);
+        if (label[i]) memset(c->swap_of, 0xff, sizeof c->swap_of);  // (reached from elsewhere too)
+        if (c->flow_to && (block[i] & BLOCK_HEAD)) {
+            if (i > 1) sp(&c->body, block[i] & BLOCK_ENTERED ? "    pc = %uu;\n  }\n" : "  }\n", pc);
+            sp(&c->body, "  switch (pc) {\n  case %uu:\n", pc);
+        } else if (c->flow_to ? block[i] & BLOCK_CASE : any_branch && label[i]) {
+            sp(&c->body, "  case %uu:\n", pc);
+        }
         if (annotate) sp(&c->body, "    // pc %x: %016llx\n", pc, (unsigned long long)((const uint64_t *)code)[i]);
         uint64_t bw = ((const uint64_t *)code)[i];
-        if (bra_if && c->glsl && any_branch && (bw & 0xfff0000000000020ull) == 0xe240000000000000ull) {
-            int bpr = (int)bits(bw, 16, 3);
-            bool bprn = bits(bw, 19, 1);
-            int64_t bt = norm_target((int64_t)pc + 8 + sbits(bw, 20, 24));
-            bool guarded = !(bpr == PT && !bprn), never = bpr == PT && bprn;  // (@pt: unconditional; @!pt: never taken)
-            size_t tgt = bt > 0 ? (size_t)(bt / 8) : 0;
-            if (guarded && !never && bt > (int64_t)pc + 8 && tgt < end && tgt % 4 != 0 && label[tgt] && (!open_ifs || tgt == close_at)) {
-                bool clear = true;  // (scheduling words every fourth slot are not instructions)
-                for (size_t j = i + 1; j < tgt && clear; j++)
-                    if (j % 4 != 0 && label[j]) clear = false;
-                if (clear) {
-                    c->uses_branches = true;
-                    sp(&c->body, "  if (%s) {\n", P(bpr, !bprn));
-                    open_ifs++;
-                    close_at = tgt;
-                    info->num_insts++;
-                    continue;
-                }
-            }
+        if (if_to[i]) {
+            c->uses_branches = true;
+            sp(&c->body, "  if (%s) {\n", P((int)bits(bw, 16, 3), !bits(bw, 19, 1)));
+            open_ifs++;
+            close_at = if_to[i];
+            info->num_insts++;
+            continue;
         }
         emit_insn(c, bw, pc);
         if (dbg && pc == maxwell_dbg_pc) {
@@ -2272,9 +2439,18 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         }
         info->num_insts++;
     }
+    if (c->flow_to) sp(&c->body, "  }\n");
     free(label);
-    if (c->fail) { free(c->body.buf); free(c); return info; }
-    if (c->glsl) return glsl_finish(c, any_branch, dbg);
+    free(brx_end);
+    free(if_to);
+    free(block);
+    if (c->fail) { free(flow_to); free(c->body.buf); free(c); return info; }
+    if (c->glsl) {
+        info = glsl_finish(c, any_branch, dbg);
+        free(flow_to);
+        return info;
+    }
+    free(flow_to);
 
     // ---------------------------------------------------------- MSL source
     Str s = {0};
