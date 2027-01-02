@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Ultrawide and other aspect ratios.** A window wider than 16:9 now gets a wider scene instead of black bars at the
+  sides: the world keeps its proportions and its height and shows more at the sides, like a wider lens. **Aspect ratio**
+  on the **Graphics** page (the F12 menu and Recomp Launcher): *16:9* is the game's own and pillarboxes a wider window,
+  *Match the window* (the default) follows the window whatever its shape, *21:9* and *32:9* keep that shape and letterbox
+  a window of another one. With **HUD position**, the HUD, the menus and the messages either stay in a centred 16:9 box,
+  where the game puts them, or spread across the whole image. `larecomp.ini`: `aspect = off|auto|21:9|32:9`, `ui_wide`.
+- Tested at 3440x1440 in the Wild Area and its X menu, both HUD positions; the fixed shapes were checked there against a
+  32:9 run, which is letterboxed (not stretched) as intended. Not tried: battles, the Expansion Pass's areas, pre-rendered
+  movies, a monitor whose shape changes while the game runs.
+
+### For testers and developers
+- The scene is widened in clip space, in the generated vertex shaders (`runtime/nvn/maxwell/translate.c`): a `Wide`
+  uniform at binding 18 and `gl_Position.x *= wide.x` after the y flip. The camera's matrices cannot be patched instead:
+  the game bakes an MVP per object into 256-byte vertex constant buffers (the camera's own projection block is read by
+  one draw of the frame).
+- Only the world widens (`runtime/nvn/vulkan/exec.c`, `wide_clip_x`): a draw whose colour target is a float HDR one (or
+  the depth-only pre-pass of the scene, depth test on) while the render targets aren't 16:9. The composite, the bloom,
+  the shadow cascades and the interface keep the game's shape, and SSAO's reconstruction and TAA's motion vectors divide
+  by the same shape (`ao.proj`, `taa_capture_camera`), or the depth the camera wrote would not line up.
+- Which draws are the interface is decided by what each draw reads (an 8-bit target in a wide frame sampling one of the
+  scaled render targets of its own size is the composite), not by an address list. The rest get a centred 16:9 viewport
+  (`ui_wide = 0`) or the whole image, and `g_present_rect` follows, so the mouse still lands where it looks.
+- Measured at the same spot with the same save, 1920x1080 against 2580x1080: the wide frame's picture is the 16:9 one
+  shifted +330 px in all three bands (left, middle, right; mean |diff| 0.4-1.4 of 255), so the middle is untouched and
+  only the sides are new. The earlier attempts, which scaled the projection, measured 330/354/412 px: that slope is the
+  stretch seen in a first build.
+- `LARECOMP_WIDE_TEST=<window aspect / 16:9>` forces a shape (tests and screenshots); the new ini keys are `aspect` and
+  `ui_wide`. Changing either at runtime reallocates the render targets: a short hitch, then the new shape.
+
 ## 0.7.0 (2027-01-01)
 
 ### New

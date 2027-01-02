@@ -5,6 +5,10 @@
 #define FG_AUTO 1
 #include <stdbool.h>
 
+// The image's shape. The game draws 16:9; in a wider window it is shown pillarboxed, or the camera is widened to the
+// window's own shape (Hor+: more of the world at the sides, nothing stretched, the same field of view vertically).
+// AUTO follows the window (that is 21:9 on an ultrawide); 21:9 / 32:9 are for a display of another shape.
+enum { ASPECT_16_9 = 0, ASPECT_AUTO = 1, ASPECT_21_9 = 2, ASPECT_32_9 = 3 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12 };
 // (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
 // FSR 3.1: temporal (AMD FidelityFX, runtime/nvn/vulkan/fsr3.c), FSR 1 when its DLL is missing
@@ -30,6 +34,8 @@ typedef struct {
     int fps;  // 30 (the game's own), 60 or 120 (experimental): the world's rate (runtime/hle/fps60.c; F12 menu, live)
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
     int res_height;      // the launcher's render height in lines (720 / 1080 / 1440 / 2160); 0: res_mode decides
+    int aspect;          // ASPECT_*: the window's shape for the scene (off: 16:9 pillarboxed, the game's own)
+    bool ui_wide;        // the interface across the whole wide image; off: in the centred 16:9 box it is laid out for
     int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (FSR 3.1 with its anti-aliasing,
                          // else upscaler_pick: settings_apply_levels)
     int upscaler_pick;   // (older files' upscaler choice: read, no longer used - bilinear unless FSR 3.1)

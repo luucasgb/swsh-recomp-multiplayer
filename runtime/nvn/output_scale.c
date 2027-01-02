@@ -68,13 +68,29 @@ static void dyn_update(double now, double gpu_ms, double target_ms) {
 
 double output_scale_dynamic_factor(void) { return g_dyn; }
 
+double output_scale_shape(double dw, double dh) {
+    static double wide_test = -1;
+    if (wide_test < 0) wide_test = getenv("LARECOMP_WIDE_TEST") ? atof(getenv("LARECOMP_WIDE_TEST")) : 0;
+    if (wide_test > 0) return wide_test > 4.0 ? 4.0 : wide_test;
+    double win = dh > 0 ? (dw / dh) / (16.0 / 9.0) : 1.0, shape;
+    if (g_settings.aspect == ASPECT_AUTO) shape = win;
+    else if (g_settings.aspect == ASPECT_21_9) shape = (21.0 / 9.0) / (16.0 / 9.0);
+    else if (g_settings.aspect == ASPECT_32_9) shape = 2.0;
+    else return 1.0;
+    // A fixed shape that is close to the window's fills it (21:9 asked for on a 3440 x 1440 display, which is 21.5:9:
+    // within 5% the image would otherwise get a hairline of black at the sides of a choice that looks the same).
+    if (shape > 1.0 && fabs(shape - win) <= 0.05 * shape) shape = win;
+    if (!(shape > 1.0)) return 1.0;  // (a window no wider than 16:9 keeps the game's own shape)
+    return shape > 4.0 ? 4.0 : shape;  // (a sanity cap: LARECOMP_WIDE_TEST, or a very odd window)
+}
+
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double gpu_ms, OutScale *o) {
     double fit = fmin(dw / 1920.0, dh / 1080.0);
     static double forced = -1, wide_test = -1;
     if (forced < 0) forced = getenv("LARECOMP_SCALE") ? atof(getenv("LARECOMP_SCALE")) : 0;
     if (wide_test < 0) wide_test = getenv("LARECOMP_WIDE_TEST") ? atof(getenv("LARECOMP_WIDE_TEST")) : 0;
-    double shape = wide_test > 0 ? wide_test : (dw / dh) / (16.0 / 9.0);
-    bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005;
+    double shape = reshape_allowed ? output_scale_shape(dw, dh) : 1.0;
+    bool reshape = fabs(shape - 1.0) > 0.005;
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines
     double h;
@@ -100,9 +116,15 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (cap < 1.0) { sx *= cap; sy *= cap; }
     o->sx = sx; o->sy = sy; o->shape = shape;
     // where the image goes in the window: fills it when reshaped, else a fitted 16:9 box
-    if (reshape) { o->vw = dw; o->vh = dh; }
+    if (reshape) {
+        // The wider image keeps its proportions in the window: "Match the window" has the window's own shape, so this
+        // is exactly the window; a fixed shape the window doesn't have (32:9 in a 21:9 window) is letterboxed - it
+        // shows more of the world at the sides instead of the world being stretched.
+        double f = fmin(dw / (1920.0 * sx), dh / (1080.0 * sy));
+        o->vw = 1920.0 * sx * f, o->vh = 1080.0 * sy * f;
+    }
     else { o->vw = 1920.0 * fit; o->vh = 1080.0 * fit; }
-    if (wide_test > 0) {
+    if (!reshape && wide_test > 0) {
         double f2 = fmin(dw / (1920.0 * wide_test), dh / 1080.0);
         o->vw = 1920.0 * wide_test * f2; o->vh = 1080.0 * f2;
     }

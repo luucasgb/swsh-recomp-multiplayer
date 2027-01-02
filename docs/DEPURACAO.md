@@ -91,6 +91,7 @@ Tudo o que foi usado para diagnosticar o port. As variáveis de ambiente valem p
 | `LARECOMP_VK_COPY_VERTICES=1` | força a cópia de **todos** os vértices e índices, até os que um compute escreve (podem ficar velhos); para o uso normal, `LARECOMP_VERTEX_READ` |
 | `LARECOMP_NO_SCALE=1` | desliga a escala de resolução interna |
 | `LARECOMP_SCALE=<f>` | altura de render = 1080 x f (ignora o launcher). Com `LARECOMP_FPS=0` mede a folga da GPU |
+| `LARECOMP_WIDE_TEST=<forma>` | a janela como se tivesse essa forma (razão de aspecto ÷ 16:9: 1.333 = 21:9), por cima do `aspect` do `larecomp.ini`: é a forma que alarga a cena (grava-a com `LARECOMP_SHOT_AT`) |
 | `LARECOMP_SETTINGS=<arquivo>` | outro `larecomp.ini` (ex.: `smaa = 0` para comparar sem SMAA) |
 | `LARECOMP_ANISO=<n>` | filtragem anisotrópica forçada (padrão 16; 0 ou 1 = a do jogo) |
 | `LARECOMP_SHADER_WAIT_MS=<ms>` | quanto um quadro pode esperar por shaders / pipelines em preparo antes de pular draws (padrão 20; 0 = nunca) |

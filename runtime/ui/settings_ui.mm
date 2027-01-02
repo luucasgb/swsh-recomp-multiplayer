@@ -505,14 +505,16 @@ void ui_tabs_begin(int *current, int count) {
 // (Let's Go Recomp's page also has GI, the shadow filter, TAA, FSR 3.1 and frame generation: they read that game's
 // scene passes and motion vectors, not ported to Sword's renderer; its SSAO is: runtime/nvn/vulkan/exec.c ssao_run)
 static const char *const *graphics_labels(int *n) {
-    static const char *l[6];
+    static const char *l[8];
     l[0] = UI_T("Frame rate", "Taxa de quadros", "Частота кадров");
     l[1] = UI_T("Anti-aliasing", "Antisserrilhado", "Сглаживание");
     l[2] = UI_T("Anisotropic filtering", "Filtro anisotrópico", "Анизотропная фильтрация");
     l[3] = UI_T("Show FPS", "Mostrar FPS", "Показывать FPS");
     l[4] = UI_T("Shadow resolution", "Resolução das sombras", "Разрешение теней");
     l[5] = UI_T("Ambient occlusion", "Oclusão de ambiente", "Затенение окружения");
-    *n = 6;
+    l[6] = UI_T("Aspect ratio", "Proporção da tela", "Соотношение сторон");
+    l[7] = UI_T("HUD position", "Posição do HUD", "Положение интерфейса");
+    *n = 8;
     return l;
 }
 
@@ -540,6 +542,41 @@ void ui_page_graphics(float x, bool known) {
                       : UI_T("The whole game at 60 fps, like the community's 60 fps patch. Takes effect the next time the game starts.",
                              "O jogo todo a 60 fps, como o patch de 60 fps da comunidade. Vale na próxima vez que o jogo abrir.",
                              "Вся игра в 60 к/с, как патч сообщества. Применяется при следующем запуске."));
+    }
+    ui_group_gap();
+    {   // (runtime/nvn/output_scale.c output_scale_shape and runtime/nvn/vulkan/exec.c: the scene's own width follows)
+        const char *ar[] = {UI_T("16:9 (the game's)", "16:9 (do jogo)", "16:9 (как в игре)"),
+                            UI_T("Match the window", "Igual à janela", "По окну"), "21:9", "32:9"};
+        ui_row(l[6], x);
+        if (ui_combo("##aspect", &g_settings.aspect, ar, 4)) {}
+        ui_tip(UI_T("On a window wider than 16:9 the scene itself gets wider: the world keeps its proportions and its "
+                    "height and shows more at the sides (no stretching, no letterboxing), like a wider camera lens. "
+                    "\"Match the window\", the default, follows the window as it is resized (any shape, 21:9 among "
+                    "them); 21:9 and 32:9 keep that shape and letterbox a window of another one. Takes effect at once, "
+                    "with the short hitch of a new render resolution.",
+                    "Numa janela mais larga que 16:9 a cena em si fica mais larga: o mundo mantém as proporções e a "
+                    "altura e mostra mais dos lados (sem esticar, sem faixas pretas), como uma lente mais aberta. "
+                    "\"Igual à janela\", o padrão, acompanha a janela quando ela é redimensionada (qualquer formato, "
+                    "21:9 incluído); 21:9 e 32:9 mantêm esse formato e põem faixas numa janela de outro. Vale na hora, "
+                    "com o engasgo curto de uma nova resolução de renderização.",
+                    "В окне шире 16:9 сама сцена становится шире: мир сохраняет пропорции и высоту и показывает больше "
+                    "по краям (без растяжения). «По окну» (по умолчанию) следует за размером окна; 21:9 и 32:9 "
+                    "сохраняют этот формат и добавляют полосы в окне другого. Применяется сразу."));
+    }
+    {   // (where the interface is drawn: device.c's present, the centred box or the whole wide image)
+        const char *hud[] = {UI_T("Centred 16:9", "Centralizado 16:9", "По центру 16:9"),
+                             UI_T("Across the window", "Na janela toda", "На всё окно")};
+        int v = g_settings.ui_wide ? 1 : 0;
+        ui_row(l[7], x);
+        if (ui_combo("##uiwide", &v, hud, 2)) g_settings.ui_wide = v != 0;
+        ui_tip(UI_T("Where the HUD, the menus and the messages sit on a wide image. Centred 16:9: as the game lays them "
+                    "out, in the middle of the screen, as on a 16:9 television. Across the window: they spread over the "
+                    "whole wide image, the corners in the window's corners.",
+                    "Onde ficam o HUD, os menus e as mensagens numa imagem larga. Centralizado 16:9: como o jogo os "
+                    "dispõe, no meio da tela, como numa TV 16:9. Na janela toda: espalhados pela imagem larga inteira, "
+                    "os cantos nos cantos da janela.",
+                    "Где находятся HUD, меню и сообщения на широком изображении: по центру 16:9 (как в игре) или по "
+                    "всему окну."));
     }
     ui_group_gap();
     {
