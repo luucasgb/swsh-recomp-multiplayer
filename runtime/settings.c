@@ -19,6 +19,7 @@ static const char *settings_file(void) {
 Settings g_settings = {
     .fullscreen = false,
     .fps = 30,
+    .aspect = ASPECT_AUTO,  // (the window's own shape; on a 16:9 window this is the game's own, nothing changes)
     .volume = 1.0f,
     .brightness = 1.0f,
     .contrast = 1.0f,
@@ -82,6 +83,10 @@ static void parse_line(const char *line) {
     if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
     else if (!strcmp(key, "fps")) g_settings.fps = atoi(val) == 120 ? 120 : atoi(val) == 60 ? 60 : 30;
     else if (!strcmp(key, "render_height")) g_settings.res_height = atoi(val) >= 360 && atoi(val) <= 4320 ? atoi(val) : 0;
+    else if (!strcmp(key, "aspect"))
+        g_settings.aspect = !strcmp(val, "auto") ? ASPECT_AUTO : !strcmp(val, "21:9") ? ASPECT_21_9 :
+                            !strcmp(val, "32:9") ? ASPECT_32_9 : ASPECT_16_9;
+    else if (!strcmp(key, "ui_wide")) g_settings.ui_wide = atoi(val) != 0;
     else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
     else if (!strcmp(key, "brightness")) g_settings.brightness = (float)atof(val);
     else if (!strcmp(key, "contrast")) g_settings.contrast = (float)atof(val);
@@ -270,6 +275,9 @@ void settings_save(void) {
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "fps = %d\n", g_settings.fps);
     fprintf(f, "render_height = %d\n", g_settings.res_height);
+    static const char *const aspects[] = {"off", "auto", "21:9", "32:9"};
+    fprintf(f, "aspect = %s\n", aspects[g_settings.aspect >= 0 && g_settings.aspect <= 3 ? g_settings.aspect : 0]);
+    fprintf(f, "ui_wide = %d\n", g_settings.ui_wide);
     fprintf(f, "smaa = %d\n", g_settings.antialias != AA_OFF);
     fprintf(f, "aa = %s\n", g_settings.antialias == AA_DLAA ? "dlaa" : g_settings.antialias == AA_FSR3 ? "fsr3" :
                             g_settings.antialias == AA_TAA ? "taa" :

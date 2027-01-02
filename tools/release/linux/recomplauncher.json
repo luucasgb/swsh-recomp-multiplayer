@@ -125,6 +125,62 @@
       }
     },
     {
+      "id": "aspect",
+      "label": "Aspect ratio",
+      "help": "On a window wider than 16:9 the scene itself gets wider: the world keeps its proportions and shows more at the sides instead of black bars. Match the window follows the window's own shape.",
+      "choices": [
+        {
+          "label": "16:9 (the game's)",
+          "set": {
+            "aspect": "off"
+          }
+        },
+        {
+          "label": "Match the window",
+          "set": {
+            "aspect": "auto"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "aspect": "21:9"
+          }
+        },
+        {
+          "label": "32:9",
+          "set": {
+            "aspect": "32:9"
+          }
+        }
+      ],
+      "defaults": {
+        "aspect": "auto"
+      }
+    },
+    {
+      "id": "ui_wide",
+      "label": "HUD position",
+      "help": "Centred 16:9 keeps the HUD, the menus and the messages in the middle of a wide image, as on a 16:9 television. Across the window spreads them over the whole image.",
+      "choices": [
+        {
+          "label": "Centred 16:9",
+          "set": {
+            "ui_wide": "0"
+          }
+        },
+        {
+          "label": "Across the window",
+          "set": {
+            "ui_wide": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "ui_wide": "0"
+      }
+    },
+    {
       "id": "aa",
       "label": "Anti-aliasing",
       "choices": [

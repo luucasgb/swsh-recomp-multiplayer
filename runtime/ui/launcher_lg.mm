@@ -781,8 +781,10 @@ extern "C" void launcher_lg_run(const char *root) {
                 ui_tip(T("Which controller buttons are A / B and X / Y. Nintendo: A right, B bottom. Xbox: A bottom, B right, as the letters on an Xbox controller. Western: A bottom and B right, X and Y where Nintendo has them. The button prompts follow.",
                          "Quais botões do controle são A / B e X / Y. Nintendo: A à direita, B embaixo. Xbox: A embaixo, B à direita, como as letras de um controle de Xbox. Ocidental: A embaixo e B à direita, X e Y onde a Nintendo os põe. Os ícones dos botões acompanham."));
             } else if (tab == TAB_GRAPHICS) {
-                const char *extra[] = {T("Resolution", "Resolução"), T("Fullscreen", "Tela cheia")};
-                float x = ui_graphics_x(extra, 2);
+                // (the page's own rows, among them the aspect ratio and the HUD's position, come from ui_page_graphics)
+                const char *extra[] = {T("Resolution", "Resolução"), T("Fullscreen", "Tela cheia"),
+                                       T("Aspect ratio", "Proporção da tela"), T("HUD position", "Posição do HUD")};
+                float x = ui_graphics_x(extra, 4);
                 ui_row(extra[0], x);
                 ui_combo("##res", &res, g_pt ? res_pt : res_en, 5);
                 ui_toggle("##full", extra[1], x, &full);

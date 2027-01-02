@@ -16,10 +16,14 @@
 #include "shaders.h"
 #include "vk.h"
 #include "../renderer.h"
+#include "../output_scale.h"
 #include "../../settings.h"
 #include "dlss.h"
 
 static uint64_t g_draws_total;  // (never reset: LARECOMP_COUNTER_LOG)
+// Widescreen (Video tab "Aspect ratio"): defined with the resource binding, below ("widescreen" section)
+static bool wide_on(void);
+static void wide_frame_shape(void);
 static void watch_tex(NvnTexture *t, const char *what, const NvnTexture *from);  // (LARECOMP_WATCH_TEX, below)
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 static uint64_t stat_pf_walks, stat_pf_pipes, stat_pf_progs, stat_pf_ns;  // (prefetch, below)
@@ -1495,6 +1499,7 @@ static void taa_pass_check(bool has_d) {
 
 static void begin_pass(void) {
     if (in_pass && !st.rt_dirty) return;
+    wide_frame_shape();  // (the window's shape this frame: widescreen above)
     vk_end_pass();
     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each pass its own submission)
     st.rt_dirty = false;
@@ -3085,6 +3090,37 @@ static void resolve_feedback(Prog *pr) {
         }
 }
 
+// ================================================================== widescreen (Video tab "Aspect ratio")
+// The game draws for a 16:9 screen. In a wider window the image would be pillarboxed, unless the scene itself is drawn
+// wider: the render targets take the window's shape (runtime/nvn/output_scale.c, renderer_set_scale) and the scene's
+// drawings get their clip-space x scaled by the reciprocal of that shape (the vertex shaders read it, "wide", from
+// binding 18; runtime/nvn/maxwell/translate.c). That widens the horizontal field of view and nothing else: the
+// vertical one, the depth, every object's size in pixels and its proportions are the game's, and the picture gains
+// world at the sides (Hor+). The game's own data is never written: its culling, its shadow cascades, its lighting and
+// its interface keep the matrices and the layout it made for 16:9.
+// Which draws are the scene (below, draw_): Sword tone-maps into an 8-bit target, so its world goes to the HDR ones (or
+// to the depth-only pre-pass into the same 16:9 depth). The tone-mapped image, the bloom chain, the interface and the
+// shadow cascades are other targets, or have no depth test, and stay as they were.
+static float g_wide_shape = 1.0f;  // this frame's shape (1: the game's own 16:9, nothing to do)
+static uint64_t g_wide_frame = ~0ull;
+static bool wide_on(void) { return g_wide_shape > 1.001f; }
+
+// The window's shape for this frame (output_scale_shape reads the setting; the window can change between frames).
+static void wide_frame_shape(void) {
+    uint64_t fr = vk_frame_counter();
+    if (g_wide_frame == fr) return;
+    g_wide_frame = fr;
+    g_wide_shape = (float)output_scale_shape(g_vk.sc_extent.width, g_vk.sc_extent.height);
+}
+
+// The scene's draws: clip x / shape. Everything else keeps the game's 1.
+static float wide_clip_x(bool hdr_target, bool depth_only, bool depth_test, const NvnTexture *depth) {
+    if (!wide_on() || !depth_test || fabsf(pass_sx - pass_sy) <= 0.01f * pass_sy) return 1.0f;
+    // (a depth-only pass of the scene: the depth is 16:9 and made wider too, unlike the square shadow maps)
+    bool scene_depth = depth_only && depth && depth->width > depth->height;
+    return hdr_target || scene_depth ? 1.0f / g_wide_shape : 1.0f;
+}
+
 // ================================================================== resource binding
 static VkDescriptorBufferInfo ubo_span(VkSpan s, uint64_t size) {
     uint64_t max = g_vk.props.limits.maxUniformBufferRange;
@@ -4426,6 +4462,7 @@ static void ssao_find_projection(uint32_t cbuf_mask) {
         if (blk && ao.poff + 64 <= u.size && ssao_proj_at((const float *)(blk + ao.poff), proj) &&
             !ssao_cam_at_origin((const float *)(blk + ao.poff), ao.poff)) {
             memcpy(ao.proj, proj, sizeof ao.proj);
+            if (wide_on()) ao.proj[0] /= g_wide_shape;  // (the SSAO reads the depth the wider projection made)
             ao.proj_frame = fr;
             taa_capture_camera((const float *)(blk + ao.poff), ao.poff, u.size);
             return;
@@ -4443,6 +4480,7 @@ static void ssao_find_projection(uint32_t cbuf_mask) {
                     LOG("[ssao] projection in vertex cbuf %d at %u: near %.4g far %.4g (P00 %.3f P11 %.3f)\n", b, o, proj[3] / (proj[2] - 1),
                         proj[3] / (proj[2] + 1), proj[0], proj[1]);
                 memcpy(ao.proj, proj, sizeof ao.proj);
+                if (wide_on()) ao.proj[0] /= g_wide_shape;
                 ao.pbind = b, ao.poff = o, ao.proj_frame = fr;
                 taa_capture_camera((const float *)(uintptr_t)(u.addr + o), o, u.size);
                 return;
@@ -4738,6 +4776,9 @@ static void taa_capture_camera(const float *p, uint32_t off, uint64_t size) {
         return;
     }
     taa_mul(P, V, vp);
+    // Widescreen: the draws get P x V with its first row scaled (wide_patch), so the motion vectors must be of that
+    // same wider camera; the previous frame's carries the same scale.
+    if (wide_on()) for (int i = 0; i < 4; i++) vp[i] /= g_wide_shape;  // (the draws get that wider view-projection)
     taa.prev_ok = taa.cam_frame && taa.cam_frame + 1 == fr;
     memcpy(taa.vp_prev, taa.vp, sizeof vp);
     memcpy(taa.vp, vp, sizeof vp);
@@ -5080,11 +5121,18 @@ static void draw_(CmdRec *r, bool indexed) {
     float zn = st.depth_range[0][0], zf = st.depth_range[0][1];
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
     float tint[8] = {0};  // (the per-draw tint the translator can apply to colour target 0: none)
+    float wide_row0[4] = {1, 1, 0, 0};  // (the vertex stage's "wide": clip x, 1 unless the scene widens with the window)
     // fragment textures are bound before deciding the viewport (tex_sc / tex_wh), rscale depends on the decision:
     // build the vertex set now and the fragment set after the decision (stage_set fills tex_sc for stage 1).
     if (prof) prof_dyn += SDL_GetTicksNS() - prof_td_;
     PROF_T0();
-    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL);
+    {   // widescreen: the scene's drawings widen with the window, the rest (the composite, the bloom, the interface,
+        // the shadow cascades) keeps the game's 16:9 (wide_clip_x, above)
+        bool hdr = pass_color[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || pass_color[0] == VK_FORMAT_R16G16B16A16_SFLOAT ||
+                   pass_color[0] == VK_FORMAT_R32G32B32A32_SFLOAT;
+        wide_row0[0] = wide_clip_x(hdr, !st.rt.ncolor || !st.rt.color[0], st.ds[0], st.rt.depth);
+    }
+    VkDescriptorSet vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, wide_row0, NULL, 0, 0, 0, NULL);
     PROF_ADD(prof_sets);
     VkDescriptorImageInfo fii[64];
     uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;
@@ -5094,8 +5142,14 @@ static void draw_(CmdRec *r, bool indexed) {
         tex_sc[1][i][0] = sc[0]; tex_sc[1][i][1] = sc[1]; tex_wh[1][i][0] = wh[0]; tex_wh[1][i][1] = wh[1];
     }
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
-    if (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
-        // Draws into the swapchain image (see renderer.m): composites fill the window, UI goes in a centred 16:9 box.
+    // ---- the wider image (widescreen, above): what shows the world fills it, the interface is put in the centred
+    // 16:9 box it was laid out for (or fills it too: "Interface across the whole image"). Which draws are the
+    // interface: Sword tone-maps the scene into an 8-bit target and draws it there (the HDR targets hold the world
+    // itself); a draw that reads one of the scaled render targets of its own size composites the world (the scene,
+    // the bloom, the interface over the tone-mapped image) and fills the image, a full-screen fade does too.
+    bool wide_hdr = pass_color[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || pass_color[0] == VK_FORMAT_R16G16B16A16_SFLOAT ||
+                    pass_color[0] == VK_FORMAT_R32G32B32A32_SFLOAT;
+    if (!wide_hdr && fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor) {
         bool reads_scene = false;
         for (int i = 0; i < pr->fi->ntex && i < 64; i++)
             if ((tex_sc[1][i][0] != 1 || tex_sc[1][i][1] != 1) && tex_wh[1][i][0] == st.rt.color[0]->width &&
@@ -5115,7 +5169,11 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == renderer_present_count());
         if (!composite) wide_frame = ~0ull;
-        if (!composite) {
+        if (!composite && !g_settings.ui_wide) {
+            // The interface keeps the 16:9 box it was laid out for, centred in the wider image: every element stays
+            // where the game puts it and nothing is stretched. "Interface across the whole image" (ui_wide) instead
+            // lets it fill the window: its edges reach the window's, its elements are the wider ones the game's own
+            // 1920 x 1080 layout gives when it is drawn wide (the HUD in the corners, the menus across the picture).
             int pw, ph;
             pass_size(&pw, &ph);
             float u = fminf(pass_sx, pass_sy);

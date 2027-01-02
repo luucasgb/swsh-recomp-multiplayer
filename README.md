@@ -61,6 +61,29 @@ everything else is the original.
 
 - A native **Linux** build, an AppImage made for the Steam Deck and Recomp Launcher ([Steam Deck](#steam-deck)).
 
+**Ultrawide and other aspect ratios.** On a window wider than 16:9 the scene itself gets wider, so the world keeps its
+proportions and shows more at the sides instead of black bars: no stretching, and the height of what you see is
+unchanged, as with a wider lens. The HUD, the menus and the messages then either stay in a centred 16:9 box, where the
+game puts them, or spread across the whole image, the corners in the window's corners. Chosen on the **Graphics**
+page: **Aspect ratio** (16:9, the game's own / **Match the window**, the default / 21:9 / 32:9; a fixed shape
+letterboxes a window of another one) and **HUD position** (centred 16:9 / across the window). In `larecomp.ini`:
+`aspect = off|auto|21:9|32:9` and `ui_wide = 0|1`.
+
+<table>
+<tr>
+<td><img src="docs/shots/ultrawide-hud-centred.jpg" alt="3440x1440: the world fills the window, the HUD in the centred 16:9 box"></td>
+</tr>
+<tr>
+<td><img src="docs/shots/ultrawide-hud-across.jpg" alt="The X menu spread across the whole window"></td>
+</tr>
+<tr>
+<td><img src="docs/shots/ultrawide-32-9.jpg" alt="32:9 letterboxed in the same 3440x1440 window: more of the world at the sides, nothing stretched"></td>
+</tr>
+</table>
+
+*All at 3440x1440 (21.5:9) on this version: the default, the second with **HUD position** on "across the window", the
+third with **Aspect ratio** on 32:9, which is letterboxed rather than stretched.*
+
 **In the code**
 
 | Part | Files |
@@ -75,6 +98,7 @@ everything else is the original.
 | 60 fps at the right speed: menus, crowd, battles; story scenes; messages and the faster text speeds | `runtime/hle/swsh60.c`, `runtime/hle/storyscenes.c`, `runtime/hle/textspeed.c` |
 | Included mods: making them from the player's game, and the launcher's switches | `runtime/includedmods.c`, `tools/swsh/included_mods`, `runtime/ui/launcher_lg.mm` |
 | The outfit worn in Gym challenges | `runtime/hle/gymoutfit.c` |
+| Ultrawide: the wider scene, where the HUD and the menus go in it | `runtime/nvn/output_scale.c`, `runtime/nvn/maxwell/translate.c` (the vertex shaders' clip x), `runtime/nvn/vulkan/exec.c` (the widescreen section), `runtime/nvn/vulkan/device.c` |
 | The crash report's summary | `runtime/dispatch.c`, `runtime/mods.c` |
 | Multiplayer page and tab | `runtime/ui/multiplayer_ui.mm`, with changes to the other files in `runtime/ui` |
 | Linux: the AppImage, setup without a window for Recomp Launcher, the Steam Deck's defaults | `runtime/platform/linux.c`, `runtime/main.c` (`--prepare`), `tools/make_appimage.sh`, `tools/release` |

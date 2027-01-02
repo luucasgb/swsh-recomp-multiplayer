@@ -659,15 +659,19 @@ void backend_present(NvnTexture *t) {
     }
     if (have) {
         double dw = g_vk.sc_extent.width, dh = g_vk.sc_extent.height;
-        // render scale + placement in the window (the game's 16:9 image, fitted): runtime/nvn/output_scale.c;
+        // render scale + placement in the window (the game's image, or its wider scene: runtime/nvn/output_scale.c);
         // no GPU timer here (-1): dynamic resolution goes by the frame time
         OutScale os;
-        output_scale(dw, dh, false, SDL_GetTicksNS() / 1e9, -1, &os);
+        output_scale(dw, dh, true, SDL_GetTicksNS() / 1e9, -1, &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh;
         float crop[4] = {0, 0, 1, 1};  // uv origin and size: the whole image
-        {   // where the game image is in the window (pixels): the mouse as a finger on the touch screen (hle/input.c)
+        {   // where the interface is in the window (pixels): the mouse as a finger, and on the game's menus, reads its
+            // 1920 x 1080 layout - the whole wide image (ui_wide), or the centred 16:9 box the interface is drawn in there
             extern double g_present_rect[4];
-            g_present_rect[0] = vx, g_present_rect[1] = vy, g_present_rect[2] = vw, g_present_rect[3] = vh;
+            double ix = vx, iy = vy, iw = vw, ih = vh;
+            double box = vh * 16.0 / 9.0;
+            if (!g_settings.ui_wide && iw > box + 0.5) ix += (iw - box) * 0.5, iw = box;
+            g_present_rect[0] = ix, g_present_rect[1] = iy, g_present_rect[2] = iw, g_present_rect[3] = ih;
         }
         renderer_set_scale((float)sx, (float)sy);
         VkCommandBuffer cb = vk_cmd();

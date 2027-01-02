@@ -2022,6 +2022,10 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[65]; };\n", set);
         info->uses_rscale = true;
     }
+    // Widescreen (runtime/nvn/vulkan/exec.c, the Video tab's "Aspect ratio"): the scene's clip x, scaled per draw.
+    // 1 is the game's 16:9; below it the horizontal field of view widens with the window, while the vertical one, the
+    // depth and every object's proportions stay the game's (its render target is that much wider: nothing is stretched).
+    if (stage == STAGE_VERTEX) sp(&s, "layout(std140, set = %d, binding = 18) uniform Wide { vec4 wide; };\n", set);
     bool tint = stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);
     if (tint) {
         sp(&s, "layout(std140, set = %d, binding = 19) uniform Tint { vec4 ltint[2]; };\n", set);
@@ -2149,6 +2153,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (stage == STAGE_VERTEX) {
         if (key && key->flip_y) sp(&s, "  gl_Position.y = -gl_Position.y;\n");
         if (key && key->depth_minus_one) sp(&s, "  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5f;\n");
+        sp(&s, "  gl_Position.x *= wide.x;\n");
     } else if (stage == STAGE_FRAGMENT) {
         int r = 0;
         for (int rt = 0; rt < 8; rt++) {
